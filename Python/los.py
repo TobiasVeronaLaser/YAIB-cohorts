@@ -11,7 +11,7 @@ from src.steps import (
     CustomStep, RenameStep,
     Pipeline
 )
-from src.weavehr import SOURCES, stay_windows, STATIC, DYNAMIC
+from src.weavehr import stay_windows, STATIC, DYNAMIC
 from src.cohort_utils import (
     stop_window_at, make_grid_mapper, make_patient_mapper
 )
@@ -80,8 +80,7 @@ def create_los_task(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument('--src', default='mimic-iv-demo', help='name of the WeavEHR dataset',
-                        choices=SOURCES)
+    parser.add_argument('--src', default='mimic-iv-demo', help='name of the WeavEHR dataset')
     args = parser.parse_known_args()[0]
 
     (outc, dyn, sta), attrition = create_los_task(args)

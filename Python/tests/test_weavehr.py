@@ -1,8 +1,8 @@
 """ICU stays, ICU death, hospital IDs and concepts read by src/weavehr.py from synthetic WeavEHR projects.
 
 Each test writes completed WeavEHR step outputs (<project>/datasets/<src>/<version>/<step>/data/..., with the step's
-completion marker), which src/weavehr.py reads with WeavEHR's scan_events through the configured sources of
-weavehr-extensions/config.yml.
+completion marker), which src/weavehr.py reads with WeavEHR's scan_events. ICU stays are WeavEHR's ICU_ADMISSION and
+ICU_DISCHARGE events with their stay_id.
 """
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 from src import weavehr
-from src.weavehr import SOURCES, load_concepts, source_family, stay_windows
+from src.weavehr import load_concepts, multicenter, stay_windows
 
 T0 = datetime(2150, 1, 1, 8)
 MEDS = {"subject_id": pl.Int64, "time": pl.Datetime("us"), "code": pl.String, "numeric_value": pl.Float32,
@@ -43,23 +43,6 @@ def project(tmp_path, monkeypatch):
 
     yield write
     weavehr._stays.cache_clear()
-
-
-def test_every_source_is_configured():
-    for src in SOURCES:
-        spec = SOURCES[src]
-        assert {"family", "stay_id", "icu_admission", "icu_discharge"} <= set(spec), src
-        assert spec["family"] in {"eicu", "mimic-iv", "hirid", "aumc"}, src
-    for variant, dataset in [("eicu-demo", "eicu-crd"),
-                             ("mimic-iv-demo", "mimic-iv")]:
-        assert SOURCES[variant] == SOURCES[dataset]
-        assert source_family(variant) == source_family(dataset)
-
-
-def test_every_source_has_a_weavehr_dataset_config():
-    loader = pytest.importorskip("weavehr.utils.loader")
-    datasets = loader.bundled_config_path() / "datasets"
-    assert [src for src in SOURCES if not (datasets / src).is_dir()] == []
 
 
 EICU = ("eicu-demo", "2.0")
@@ -106,20 +89,19 @@ def test_eicu_stays_are_the_icu_admission_and_discharge(project):
 HIRID = ("hirid", "1.1.1")
 
 
+HIRID_STAY = {"stay_id": pl.Int64}
+
+
 def write_hirid(write):
-    write(*HIRID, "general/ICU_ADMISSION",
-          [{"subject_id": 100, "time": at(0), "code": "admission"}, {"subject_id": 101, "time": at(0), "code": "admission"}])
-    # Native WeavEHR emits MEDS_DEATH at the last relevant monitoring event.
-    write(*HIRID, "general/MEDS_DEATH",
-          [{"subject_id": 100, "time": at(3), "code": "MEDS_DEATH"}])
-    write(*HIRID, "observations/OBSERVATION",
-          [{"subject_id": 100, "time": at(1), "code": "OBSERVATION//200//Heart rate//b/min", "numeric_value": 80},
-           {"subject_id": 100, "time": at(3), "code": "OBSERVATION//110//ABPm//mmHg", "numeric_value": 60},
-           {"subject_id": 100, "time": at(5), "code": "OBSERVATION//2000//other//unit", "numeric_value": 1},
-           {"subject_id": 101, "time": at(2), "code": "OBSERVATION//200//Heart rate//b/min", "numeric_value": 70}])
+    # WeavEHR ends a HiRID stay at the last observation and emits MEDS_DEATH at the last heart rate or arterial pressure
+    write(*HIRID, "general/ICU_ADMISSION", [{"subject_id": s, "stay_id": s, "time": at(0)} for s in (100, 101)], HIRID_STAY)
+    write(*HIRID, "general/ICU_DISCHARGE", [{"subject_id": 100, "stay_id": 100, "time": at(5)},
+                                            {"subject_id": 101, "stay_id": 101, "time": at(2)}], HIRID_STAY)
+    write(*HIRID, "general/MEDS_DEATH", [{"subject_id": 100, "stay_id": 100, "time": at(3), "code": "MEDS_DEATH"}],
+          HIRID_STAY)
 
 
-def test_hirid_stays_end_at_the_last_observation(project):
+def test_hirid_stays_are_its_icu_stay_events(project):
     write_hirid(project)
     assert stay_windows(HIRID[0]).to_dict("records") == [
         {"stay_id": 100, "start": 0, "end": 5}, {"stay_id": 101, "start": 0, "end": 2}]
@@ -128,12 +110,12 @@ def test_hirid_stays_end_at_the_last_observation(project):
 
 def test_hirid_icu_death_is_at_the_last_heart_rate_or_arterial_pressure(project):
     write_hirid(project)
-    # discharge_status dead; the last observation of variable 110 or 200 is at 3h (the stay ends at 5h)
+    # discharge_status dead; WeavEHR's MEDS_DEATH is at 3h (the stay ends at 5h)
     assert load_concepts("death_icu", HIRID[0]).to_dict("records") == [{"stay_id": 100, "time": 3, "death_icu": True}]
 
 
 AUMC = ("aumc", "1.5.0")
-AUMC_VISIT = {"visit_occurrence_id": pl.Int64, "discharged_to_source_value": pl.String}
+AUMC_STAY = {"stay_id": pl.Int64}
 
 
 def test_aumc_icu_death_is_meds_death_as_weavehr_times_it(project):
@@ -141,11 +123,11 @@ def test_aumc_icu_death_is_meds_death_as_weavehr_times_it(project):
     # recorded day otherwise: stay 20 was discharged alive at 30h and died later that day (39h); stay 30 has
     # destination Overleden, but the recorded death is more than 24h after the discharge
     stays = [(1, 10, 40, "Overleden", 40), (2, 20, 30, "Huis", 39), (3, 30, 10, "Overleden", 60)]
-    project(*AUMC, "visit_occurrence/VISIT_START",
-            [{"subject_id": s, "visit_occurrence_id": v, "time": at(0)} for s, v, *_ in stays], AUMC_VISIT)
-    project(*AUMC, "visit_occurrence/VISIT_END",
-            [{"subject_id": s, "visit_occurrence_id": v, "time": at(end), "discharged_to_source_value": dest}
-             for s, v, end, dest, _ in stays], AUMC_VISIT)
+    project(*AUMC, "visit_occurrence/ICU_ADMISSION",
+            [{"subject_id": s, "stay_id": v, "time": at(0)} for s, v, *_ in stays], AUMC_STAY)
+    project(*AUMC, "visit_occurrence/ICU_DISCHARGE",
+            [{"subject_id": s, "stay_id": v, "time": at(end)}
+             for s, v, end, dest, _ in stays], AUMC_STAY)
     project(*AUMC, "death/MEDS_DEATH",
             [{"subject_id": s, "time": at(death), "code": "MEDS_DEATH"} for s, *_, death in stays])
     assert load_concepts("death_icu", AUMC[0]).to_dict("records") == [{"stay_id": 10, "time": 40, "death_icu": True}]
@@ -160,9 +142,9 @@ def test_mimic_icu_death_includes_deaths_up_to_2h_after_the_icu_discharge(projec
     # stay 30's death 1h after its discharge falls inside the subject's next ICU stay 31, so it is stay 31's;
     # stay 40 dies during the stay
     stays = [(1, 10, 0, 24), (2, 20, 0, 24), (3, 30, 0, 24), (3, 31, 24.5, 40), (4, 40, 0, 24)]
-    project(*MIMIC, "icustay/icu_admission", [{"subject_id": s, "stay_id": i, "time": at(a)} for s, i, a, _ in stays],
+    project(*MIMIC, "icustay/ICU_ADMISSION", [{"subject_id": s, "stay_id": i, "time": at(a)} for s, i, a, _ in stays],
             MIMIC_STAY)
-    project(*MIMIC, "icustay/icu_discharge", [{"subject_id": s, "stay_id": i, "time": at(d)} for s, i, _, d in stays],
+    project(*MIMIC, "icustay/ICU_DISCHARGE", [{"subject_id": s, "stay_id": i, "time": at(d)} for s, i, _, d in stays],
             MIMIC_STAY)
     project(*MIMIC, "patients/MEDS_DEATH", [{"subject_id": s, "time": at(h), "code": "MEDS_DEATH"}
                                             for s, h in [(1, 25), (2, 27), (3, 25), (4, 10)]])
@@ -172,9 +154,11 @@ def test_mimic_icu_death_includes_deaths_up_to_2h_after_the_icu_discharge(projec
         {"stay_id": 40, "time": 10, "death_icu": True}]
 
 
-def test_a_source_without_hospital_id_raises(project):
-    with pytest.raises(KeyError, match="hospital_id"):
-        load_concepts("hospital_id", "aumc")
+def test_only_a_dataset_that_records_hospitals_is_multicenter(project):
+    write_eicu(project)
+    write_hirid(project)
+    assert multicenter(EICU[0])
+    assert not multicenter(HIRID[0])
 
 
 def write_eicu_stays(write, stays: list[tuple[int, int, float, float]]) -> None:

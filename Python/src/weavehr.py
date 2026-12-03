@@ -1,22 +1,18 @@
 """ICU stays and WeavEHR concepts in the form of ricu's `stay_windows()` and `load_concepts()`.
 
-The WeavEHR project of a dataset (`weavehr_build.py`) is read with WeavEHR's `scan_events`; concepts are WeavEHR's, by
+The WeavEHR project of a dataset (built with `weavehr build`) is read with WeavEHR's `scan_events`; concepts are WeavEHR's, by
 name. A row belongs to the ICU stay of its patient that it falls in, start and end included. `time` is the start of
 its time bin (one hour, or `interval`, e.g. "30min") in hours since ICU admission. The ICU stays of each dataset are
-configured in ../weavehr-extensions/config.yml.
+WeavEHR's ICU_ADMISSION and ICU_DISCHARGE events.
 """
 from functools import cache
 from pathlib import Path
 
 import pandas as pd
 import polars as pl
-import yaml
-from weavehr import scan_events
+from weavehr import WeavEHRProject, scan_events
 
 from . import conf
-
-with open("../weavehr-extensions/config.yml") as stream:  # relative to the calling environment
-    SOURCES = yaml.safe_load(stream)["sources"]
 
 STATIC = ["patient_age", "patient_sex", "patient_height", "patient_weight"]
 """Per-stay concepts: the last value recorded up to the end of the stay."""
@@ -37,32 +33,30 @@ PRE_ICU_DAYS = 7
 """How far `pre_icu` reaches back before the ICU admission (KDIGO's baseline period), for the AKI exclusions."""
 
 
-def source_family(src: str) -> str:
-    """Dataset family of `src` (e.g. eicu for eicu-demo), by which the task scripts choose dataset criteria."""
-    return SOURCES[src]["family"]
+def _project(src: str) -> Path:
+    return Path(conf["weavehr_project_path"].format(src=src))
 
 
 def _scan(src: str, concept: str = (), events: str = (), extension: list[str] = ()) -> pl.LazyFrame:
-    """A WeavEHR concept, or extracted events (`<table>/<EVENT>` or an event name in any table), of `src`."""
-    events = f"{src}/{events}" if "/" in events else events
-    path = Path(conf["weavehr_project_path"].format(src=src))
-    return scan_events(path, concept, dataset=src, events=events, extension_columns=extension)
+    """A WeavEHR concept, or extracted events by event name, of dataset `src`."""
+    return scan_events(_project(src), concept, dataset=src, events=events, extension_columns=extension)
 
 
-def _stay_events(src: str, events: str, extension: list[str] = ()) -> pl.LazyFrame:
-    """Extracted events with the configured ICU stay column as `stay_id` (the subject where a subject is one stay)."""
-    stay = SOURCES[src]["stay_id"]
-    extension = list(extension) if stay == "subject_id" else [*extension, stay]
-    return _scan(src, events=events, extension=extension).with_columns(stay_id=pl.col(stay))
+def multicenter(src: str) -> bool:
+    """Whether the dataset records the hospital of each ICU stay (`hospital_id` on ICU_ADMISSION; only eICU does)."""
+    inputs = WeavEHRProject(_project(src), read_only=True).available_inputs(dataset=src)
+    admissions = inputs.filter(pl.col("selector").str.ends_with("/ICU_ADMISSION"))
+    return admissions["extension_columns"].list.contains("hospital_id").any()
 
 
 @cache
 def _stays(src: str) -> pl.DataFrame:
-    """ICU stays: the earliest `icu_admission` event (`start`) and the latest `icu_discharge` event (`end`) of each."""
-    spec = SOURCES[src]
-    starts = _stay_events(src, spec["icu_admission"]).group_by("subject_id", "stay_id").agg(start=pl.col("time").min())
-    ends = _stay_events(src, spec["icu_discharge"]).group_by("stay_id").agg(end=pl.col("time").max())
-    return starts.join(ends, on="stay_id").collect().sort("stay_id")
+    """ICU stays (`stay_id`) of WeavEHR's ICU stay events: the earliest ICU_ADMISSION (`start`) and the latest
+    ICU_DISCHARGE (`end`) of each."""
+    starts = _scan(src, events="ICU_ADMISSION", extension=["stay_id"]).group_by("subject_id", "stay_id")
+    ends = _scan(src, events="ICU_DISCHARGE", extension=["stay_id"]).group_by("stay_id")
+    stays = starts.agg(start=pl.col("time").min()).join(ends.agg(end=pl.col("time").max()), on="stay_id")
+    return stays.collect().sort("stay_id")
 
 
 def _width(interval) -> pd.Timedelta:
@@ -124,9 +118,9 @@ def _death_icu(src: str, width: pd.Timedelta) -> pl.DataFrame:
 
 
 def _hospital_id(src: str, width: pd.Timedelta) -> pl.DataFrame:
-    """Hospital of each stay: an extension column of an event, `hospital_id` in config.yml (eICU only)."""
-    events, column = SOURCES[src]["hospital_id"].rsplit("/", 1)
-    return _stay_events(src, events, [column]).select("stay_id", hospital_id=column).unique().collect()
+    """Hospital of each stay, where the dataset records it (see `multicenter`)."""
+    admissions = _scan(src, events="ICU_ADMISSION", extension=["stay_id", "hospital_id"])
+    return admissions.select("stay_id", "hospital_id").unique().collect()
 
 
 OUTCOMES = {

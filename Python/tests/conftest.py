@@ -1,5 +1,5 @@
-"""The cohort code reads ../config.yaml and ../weavehr-extensions/config.yml relative to the working directory, so
-the tests run from Python/ (as the task scripts do)."""
+"""The cohort code reads ../config.yaml relative to the working directory, so the tests run from Python/ (as the task
+scripts do)."""
 import os
 import sys
 from pathlib import Path

@@ -12,6 +12,7 @@ dependencies:
   - scikit-learn
   - pip
   - pip:
-    # the WeavEHR version the cohorts were checked against; Python/src/weavehr.py and weavehr_build.py
-    # use WeavEHR's project layout and configuration API, which may still change before WeavEHR 1.0
+    # the WeavEHR version the cohorts were checked against. Python/src/weavehr.py needs WeavEHR's ICU stay events
+    # (ICU_ADMISSION/ICU_DISCHARGE with stay_id) and the projects are built with its `weavehr build` command; both
+    # may still change before WeavEHR 1.0
     - weavehr @ git+https://github.com/aidh-ms/WeavEHR.git@2fcccb6bf5ca66e559fef5491dc795dd07cdcdfd
