@@ -1,38 +1,41 @@
 ## Replicate the cohorts from Python:
 
-The following instructions assume that this folder is the current working directory in your Python session. 
+The Python scripts derive the cohorts with [WeavEHR](https://github.com/aidh-ms/WeavEHR), a Python framework that harmonises ICU datasets into the MEDS format. They do not need R; the R scripts in [../R](../R/README.md) derive the cohorts with `ricu`.
+
+The following instructions assume that this folder is the current working directory in your Python session.
 
 
 ### Step 0: Environment and Prerequisites
 
-An `renv` lock file was created to install all necessary package dependencies. To recreate the environment, start a Terminal and run: 
+WeavEHR requires Python >= 3.13. To create the environment with conda, run:
 
 ```bash
-
-python setup_env.py
-
+conda env create -f environment.yml
+conda activate yaib-cohorts
 ```
 
-> Update: if you are running into issues setting up your environment, there is now a Docker workflow that should simplify creating the environment. See the subfolder `docker` for more information.
+[environment.yml](environment.yml) installs the WeavEHR version that the cohorts were checked against. Alternatively, install `pandas`, `numpy`, `polars`, `pyyaml`, `pyarrow`, `scikit-learn` and that WeavEHR version with pip.
 
-### Step 1: Load the datasets into `ricu`
+> Note: the Docker image in [../docker](../docker) is set up for `ricu` (R and Python 3.10) and does not run these scripts.
 
-In order to access the full datasets through R, you need to download them and make them available to `ricu`. Please follow the instructions given by the `ricu` package: `?ricu::import_src`. 
+### Step 1: Build the WeavEHR project of a dataset
 
-For quick experimentation, `ricu` comes with two demo datasets: `mimic.demo` and `eicu.demo`. These are small, openly available subsets of mimic and eicu that allow for easy prototyping. They should have been installed by `renv`. If they aren't, please see the respective Github pages [here](https://github.com/eth-mds/mimic-demo) and [here](https://github.com/eth-mds/eicu-demo).
+The cohorts are read from a WeavEHR project per dataset, the counterpart of importing a dataset into `ricu`. Configured datasets (`--src`, WeavEHR version): MIMIC-IV (`mimic-iv`, 2.2 or 3.1) and its openly available [demo](https://physionet.org/content/mimic-iv-demo/) (`mimic-iv-demo`, 2.2), eICU-CRD (`eicu-crd`, 2.0) and its [demo](https://physionet.org/content/eicu-crd-demo/) (`eicu-demo`, 2.0), HiRID (`hirid`, 1.1.1) and AmsterdamUMCdb (`aumc`, 1.5.0, the OMOP export).
 
-Once you have imported the datasets, make sure to set the right data path in the [config.yaml](../config.yaml) file.
 
-```r
-ricu_data_path: "/home/ruser/data"
+`weavehr_project_path` in [config.yaml](../config.yaml) is where the WeavEHR project of each dataset (`{src}`) is kept. It contains patient-level data, so keep it outside of this repository. Build the project from the raw data files of the dataset:
+
+```bash
+python weavehr_build.py --src mimic-iv-demo --version 2.2 --data-path /path/to/physionet.org/files/mimic-iv-demo/2.2
+python weavehr_build.py --src eicu-demo --version 2.0 --data-path /path/to/physionet.org/files/eicu-crd-demo/2.0.1
 ```
 
-> Note: If you are using Docker to run YAIB-cohorts, you don't need to make any changes in [config.yaml](../config.yaml). Instead, you need to define the path in [docker/docker-compose.yml](../docker/docker-compose.yml). 
+The dataset and concept configs are WeavEHR's own; this repository adds none (see [Clinical concepts](#clinical-concepts)).
 
 
 ### Step 2: Generate the Cohorts
 
-This repository currently allows for the extraction of five prediction tasks: 
+This repository currently allows for the extraction of five prediction tasks:
 
 Classification:
 
@@ -46,11 +49,36 @@ Regression:
 5. Remaining length of stay: [los.py](los.py)
 
 
-Data for a single task like mortality from a single dataset can be extracted via: 
-```bash 
-python mortality.py --src mimic_demo
+Data for a single task like mortality from a single dataset can be extracted via:
+```bash
+python mortality.py --src mimic-iv-demo
 ```
 
-where `mortality.py` should be replaced with the task file of interest and `mimic_demo` with the database of interest (one of `mimic_demo`, `eicu_demo`, `aumc`, `hirid`, `eicu`, `mimic`, `miiv`). 
+where `mortality.py` should be replaced with the task file of interest and `mimic-iv-demo` with the dataset of interest (one of the `sources` in [weavehr-extensions/config.yml](../weavehr-extensions/config.yml): `mimic-iv`, `mimic-iv-demo`, `eicu-crd`, `eicu-demo`, `hirid` and `aumc`). Dataset-specific criteria (e.g., the hospital-level AKI and sepsis prevalence in eICU) follow the dataset `family`, so they also apply to the demos.
 
 The output directory for the extracted data can also be set in [config.yaml](../config.yaml).
+
+
+### Clinical concepts
+
+The clinical concepts and dataset configs are those of WeavEHR, including the items that YAIB's `ricu-extensions` add to ricu (e.g., non-invasive blood pressure in eICU, MIMIC-IV lab items 53085, 53086 and 53089); they were previously added here by `weavehr-extensions/datasets/` and are now part of WeavEHR. The cohorts use the WeavEHR concepts by their WeavEHR names, so the variables in the output files are named as in WeavEHR (e.g., `heart_rate`, `creatinine`), not as in ricu (`hr`, `crea`). `STATIC` and `DYNAMIC` in [src/weavehr.py](src/weavehr.py) list the variables of the tasks; time series are aggregated per time bin by their median, urine output by its sum. Any other WeavEHR concept can be loaded by its name. [weavehr-extensions/config.yml](../weavehr-extensions/config.yml) configures per dataset (`sources`) only the ICU stays, hospital admission and hospital in the WeavEHR extraction output; [src/weavehr.py](src/weavehr.py) reads the project with WeavEHR's `scan_events`.
+
+[src/weavehr.py](src/weavehr.py) takes the ICU stays from the admission and discharge events of the WeavEHR project: the earliest admission and the latest discharge event of each stay. HiRID records no discharge, so, as in ricu, its stays end at their last observation. A time-series concept keeps the values recorded within an ICU stay of the patient, from admission to discharge. Only the two AKI exclusions also look at the 7 days before the ICU admission (see below). A static concept (age, sex, height, weight) takes the last value recorded up to the end of the stay. The outcomes are WeavEHR's `aki` (the time bins with a KDIGO stage of 1 or more) and `sepsis3` (`sep3`, the first onset within the stay), ICU death (`death_icu`: WeavEHR's `MEDS_DEATH` during the stay or up to 2 h after the ICU discharge, for the patient's last stay that started before it), the completed hours of the stay (`los_icu_hours`) and, for eICU, the hospital of each stay (`hospital_id`, from `hospitalid`, as in `ricu-extensions`). A row belongs to the stay it falls in, start and end included, so a row at the moment of a transfer between two stays counts for both.
+
+Concepts are aggregated per hour by default. `load_concepts` and `stay_windows` in [src/weavehr.py](src/weavehr.py) also take another bin width, e.g., `LoadStep('hr', args.src, interval='30min')` or `interval='2h'`; `time` is then the start of each bin in hours since ICU admission (fractional for bins that are not whole hours). The task scripts are written for hourly bins (an hourly grid, and windows and criteria in hours), so they use the default.
+
+
+### Differences from the cohorts extracted with ricu
+
+The cohorts can be compared with those extracted with `ricu` using `weavehr-yaib-compare-cohorts` from [weavehr-yaib](https://github.com/TobiasVeronaLaser/weavehr-yaib). On the MIMIC-IV demo, the dynamic variables within the ICU stays agree with those extracted with ricu, apart from ricu's value ranges, which are not applied. Known differences:
+
+- Value ranges: ricu drops values outside a range per concept (e.g., PaO2 below 40 mmHg); here all values of the WeavEHR concepts are used.
+- Values before ICU admission: ricu attaches values to ICU stays through the IDs of their source table, so it also uses values recorded before ICU admission (e.g., labs earlier in the same hospital admission, at negative times), but not those it attaches to an earlier ICU stay. Here, "Baseline creatinine > 4" and "AKI onset before 6h in the ICU" look at the 7 days before the ICU admission (KDIGO's baseline period), wherever the values were recorded, as WeavEHR's KDIGO staging does; so AKI that began in an earlier ICU stay within those 7 days excludes the stay. All other criteria use values within the stay only: "Less than 4 hours with any measurement" counts hours within the stay (ricu also counts hours before admission), and "Sepsis onset before 6h" does not see an onset before ICU admission.
+- AKI is WeavEHR's KDIGO staging, graded at each creatinine and urine output record, with the stage of one criterion carried to the records of the other; ricu-extensions grades creatinine and urine output only at their own records, with a urine rate per hour.
+- Sepsis is WeavEHR's `sepsis3`: suspected infection from antibiotics and body fluid sampling, and WeavEHR's SOFA score; ricu-extensions' `sep3_alt` requires antibiotics to be continued (`abx_cont`).
+- Age (MIMIC-IV): WeavEHR's age is the age at each hospital admission, capped at 90; ricu uses the patient's `anchor_age`.
+- Height and weight can come from before the stay (the last value up to its end); ricu uses the values attached to the stay.
+- ICU death (`death_icu`): one rule for all datasets, a death (WeavEHR's `MEDS_DEATH`) during the stay or up to 2 h after the ICU discharge, so a patient who dies shortly after leaving the ICU counts as an ICU death. ricu-extensions has a rule per dataset: in eICU an ICU discharge with status "Expired"; in HiRID discharge status "dead" at the last heart rate or invasive mean arterial pressure observation; in AmsterdamUMCdb discharge destination "Overleden" at the ICU discharge, unless the date of death is more than 24 h later; in MIMIC-IV an in-hospital death whose last ward before discharge was an ICU. The rule relies on WeavEHR timing `MEDS_DEATH` at the ICU discharge where a dataset records only the day of an ICU death (AmsterdamUMCdb).
+- Oxygen saturation is WeavEHR's `oxygen_saturation` in all datasets; in MIMIC-IV, ricu's `o2sat` also includes arterial oxygen saturation.
+- On the demos, the `*-ricu` datasets give the same concepts as the former `weavehr-extensions/datasets/` overrides, except blood pressure in eICU (values outside ricu's limits, 0-300 and 0-200 mmHg, are dropped, as ricu does) and respiratory rate in the eICU demo (monitor values only, as in ricu-extensions for the demo; the former overrides also took the nurse-charted rates).
+- AmsterdamUMCdb and HiRID have not been checked with this way of loading the concepts (there is no public demo of either).
