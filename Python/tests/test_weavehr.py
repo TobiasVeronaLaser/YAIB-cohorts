@@ -236,6 +236,14 @@ def test_aki_before_the_icu_admission_is_part_of_the_aki_outcome(project):
         {"stay_id": 10, "time": -3, "aki": True}, {"stay_id": 10, "time": 10, "aki": True}]
 
 
+def test_the_first_sepsis_onset_may_lie_before_the_icu_admission(project):
+    # as for AKI, YAIB excludes stays whose first Sepsis-3 onset lies before 6h in the ICU, including before the
+    # admission: the first onset is the one at -20h, not the one 8 days before the admission (-200h)
+    write_eicu_stays(project, [(1, 10, 0, 24)])
+    write_concept(*EICU, "sepsis3", [{"subject_id": 1, "time": at(h), "numeric_value": 1.0} for h in (-200, -20, 10)])
+    assert load_concepts("sep3", EICU[0]).to_dict("records") == [{"stay_id": 10, "time": -20, "sep3": True}]
+
+
 def test_any_weavehr_concept_loads_by_its_name(project):
     # the YAIB tasks use DYNAMIC, but any WeavEHR concept can be loaded, aggregated by its median per bin
     write_eicu_stays(project, [(1, 10, 0, 24)])

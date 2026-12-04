@@ -30,7 +30,8 @@ DYNAMIC = ["albumin", "alkaline_phosphatase", "alanine_aminotransferase", "aspar
 ICU_DEATH_GRACE_HOURS = 2
 """A death up to this long after an ICU discharge is an ICU death."""
 PRE_ICU_DAYS = 7
-"""How far `pre_icu` reaches back before the ICU admission (KDIGO's baseline period), for the AKI exclusions."""
+"""How far `pre_icu` and the AKI and Sepsis-3 outcomes reach back before the ICU admission (KDIGO's baseline
+period), for the exclusion of stays whose onset lies before 6 h in the ICU."""
 
 
 def _project(src: str) -> Path:
@@ -128,10 +129,10 @@ OUTCOMES = {
         "stay_id", los_icu_hours=(pl.col("end") - pl.col("start")).dt.total_hours()),
     "death_icu": _death_icu,
     "hospital_id": _hospital_id,
-    # with AKI before the ICU admission: as in R, "AKI onset before 6h in the ICU" excludes those stays
+    # with onsets before the ICU admission: as in R, "... onset before 6h in the ICU" excludes those stays
     "aki": lambda src, width: _flags(src, "aki", _scan(src, "aki").filter(pl.col("numeric_value") >= 1), width,
                                      pre_icu=True),
-    "sep3": lambda src, width: _flags(src, "sep3", _scan(src, "sepsis3"), width, first=True),
+    "sep3": lambda src, width: _flags(src, "sep3", _scan(src, "sepsis3"), width, first=True, pre_icu=True),
 }
 """Outcomes: completed hours of ICU stay, ICU death, hospital, AKI (KDIGO stage >= 1) and the first Sepsis-3 onset."""
 
