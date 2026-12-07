@@ -14,7 +14,7 @@ conda env create -f environment.yml
 conda activate yaib-cohorts
 ```
 
-[environment.yml](environment.yml) installs the WeavEHR version that the cohorts were checked against. Alternatively, install `pandas`, `numpy`, `polars`, `pyyaml`, `pyarrow`, `scikit-learn` and that WeavEHR version with pip.
+[environment.yml](environment.yml) installs the WeavEHR version the scripts are tested with. Alternatively, install `pandas`, `numpy`, `polars`, `pyyaml`, `pyarrow`, `scikit-learn` and that WeavEHR version with pip.
 
 > Note: the Docker image in [../docker](../docker) is set up for `ricu` (R and Python 3.10) and does not run these scripts.
 

@@ -12,7 +12,7 @@ dependencies:
   - scikit-learn
   - pip
   - pip:
-    # the WeavEHR version the cohorts were checked against. Python/src/weavehr.py needs WeavEHR's ICU stay events
-    # (ICU_ADMISSION/ICU_DISCHARGE with stay_id) and the projects are built with its `weavehr build` command; both
-    # may still change before WeavEHR 1.0
-    - weavehr @ git+https://github.com/aidh-ms/WeavEHR.git@2fcccb6bf5ca66e559fef5491dc795dd07cdcdfd
+    # the WeavEHR version the scripts are tested with: main with the ICU stay events (ICU_ADMISSION/ICU_DISCHARGE
+    # with stay_id) that Python/src/weavehr.py needs, the `weavehr build` command the projects are built with, and
+    # the current Sepsis-3 rules; these may still change before WeavEHR 1.0
+    - weavehr @ git+https://github.com/aidh-ms/WeavEHR.git@80cd3d0052acb689db56149f15ee38d3d5b4704c
